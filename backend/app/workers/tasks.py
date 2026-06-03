@@ -31,7 +31,14 @@ celery_app.conf.update(
 
 # Helper to run async db and event_bus operations inside Celery tasks
 def run_async(coro):
-    return asyncio.get_event_loop().run_until_complete(coro)
+    try:
+        return asyncio.run(coro)
+    except RuntimeError:
+        # Fallback for when there is an event loop already running in the current thread (e.g. in tests)
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            return executor.submit(asyncio.run, coro).result()
 
 async def _run_agent_task(task_id: str, agent_run_id: str):
     async with SessionLocal() as db:

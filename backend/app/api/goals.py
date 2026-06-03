@@ -58,6 +58,7 @@ async def create_goal(
         user_id=goal.user_id,
         instruction=goal.title
     )
+    await db.commit()
     await event_bus.publish("jarvis.goal.created", created_event)
     
     return goal

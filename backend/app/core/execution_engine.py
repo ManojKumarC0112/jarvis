@@ -52,6 +52,7 @@ class ExecutionEngine:
             status="running",
             input_payload={"required_capability": cap_name},
             output_payload={},
+            retry_count=0,
             trace_id=trace_id,
             correlation_id=correlation_id
         )

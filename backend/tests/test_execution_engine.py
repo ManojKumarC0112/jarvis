@@ -15,13 +15,29 @@ from app.models.goal_event import GoalEvent
 @pytest.fixture(autouse=True)
 async def seed_test_execution_registry(db_session: AsyncSession):
     # Seed capability registry
-    web_search = Capability(name="web_search", description="Query search engines")
-    research_agent = AgentDefinition(name="research_agent", description="Scraper")
-    db_session.add_all([web_search, research_agent])
-    await db_session.flush()
+    res = await db_session.execute(select(Capability).filter(Capability.name == "web_search"))
+    web_search = res.scalar_one_or_none()
+    if not web_search:
+        web_search = Capability(name="web_search", description="Query search engines")
+        db_session.add(web_search)
+        await db_session.flush()
 
-    link = AgentCapability(agent_id=research_agent.id, capability_id=web_search.id)
-    db_session.add(link)
+    res = await db_session.execute(select(AgentDefinition).filter(AgentDefinition.name == "research_agent"))
+    research_agent = res.scalar_one_or_none()
+    if not research_agent:
+        research_agent = AgentDefinition(name="research_agent", description="Scraper")
+        db_session.add(research_agent)
+        await db_session.flush()
+
+    res = await db_session.execute(
+        select(AgentCapability)
+        .filter(AgentCapability.agent_id == research_agent.id)
+        .filter(AgentCapability.capability_id == web_search.id)
+    )
+    if not res.scalar_one_or_none():
+        link = AgentCapability(agent_id=research_agent.id, capability_id=web_search.id)
+        db_session.add(link)
+        await db_session.flush()
     await db_session.commit()
 
 @pytest.mark.asyncio

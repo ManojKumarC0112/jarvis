@@ -4,7 +4,7 @@ from typing import AsyncGenerator
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
-from app.main import app
+from app.main import app as fastapi_app
 from app.database import get_db
 from app.models.base import Base
 import app.models
@@ -37,14 +37,19 @@ async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
     )
     async with SessionLocal() as session:
         yield session
+        
+    # Clean up all tables to prevent test pollution without breaking transaction states
+    async with test_engine.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            await conn.execute(table.delete())
 
 @pytest.fixture
 async def client(db_session) -> AsyncGenerator[AsyncClient, None]:
     async def override_get_db():
         yield db_session
 
-    app.dependency_overrides[get_db] = override_get_db
-    transport = ASGITransport(app=app)
+    fastapi_app.dependency_overrides[get_db] = override_get_db
+    transport = ASGITransport(app=fastapi_app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
-    app.dependency_overrides.clear()
+    fastapi_app.dependency_overrides.clear()

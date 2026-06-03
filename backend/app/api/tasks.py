@@ -34,6 +34,7 @@ async def create_task(payload: TaskCreateRequest, db: AsyncSession = Depends(get
         payload={"message": "Task queued for execution"}
     )
     db.add(event)
+    await db.commit()
     
     return task
 

@@ -6,13 +6,25 @@ from app.models.approval import Policy, PolicyRule
 
 @pytest.fixture(autouse=True)
 async def seed_test_policies(db_session: AsyncSession):
-    policy = Policy(name="default_policy", description="Default policy rules", is_active=True)
-    db_session.add(policy)
-    await db_session.flush()
+    from sqlalchemy import select
+    res = await db_session.execute(select(Policy).filter(Policy.name == "default_policy"))
+    policy = res.scalar_one_or_none()
+    if not policy:
+        policy = Policy(name="default_policy", description="Default policy rules", is_active=True)
+        db_session.add(policy)
+        await db_session.flush()
 
-    rule1 = PolicyRule(policy_id=policy.id, action_name="browser.navigate", risk_level="LOW", requires_approval=False)
-    rule2 = PolicyRule(policy_id=policy.id, action_name="job.apply", risk_level="HIGH", requires_approval=True)
-    db_session.add_all([rule1, rule2])
+    res = await db_session.execute(select(PolicyRule).filter(PolicyRule.policy_id == policy.id).filter(PolicyRule.action_name == "browser.navigate"))
+    if not res.scalar_one_or_none():
+        rule1 = PolicyRule(policy_id=policy.id, action_name="browser.navigate", risk_level="LOW", requires_approval=False)
+        db_session.add(rule1)
+        await db_session.flush()
+
+    res = await db_session.execute(select(PolicyRule).filter(PolicyRule.policy_id == policy.id).filter(PolicyRule.action_name == "job.apply"))
+    if not res.scalar_one_or_none():
+        rule2 = PolicyRule(policy_id=policy.id, action_name="job.apply", risk_level="HIGH", requires_approval=True)
+        db_session.add(rule2)
+        await db_session.flush()
     await db_session.commit()
 
 @pytest.mark.asyncio

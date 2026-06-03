@@ -37,14 +37,16 @@ async def test_goal_decomposition_internship_strategy(db_session: AsyncSession):
     # 2. Decompose Goal
     tasks = await goal_engine.decompose_goal(goal.id)
     
-    # Assert 3 tasks created
-    assert len(tasks) == 3
+    # Assert 4 tasks created
+    assert len(tasks) == 4
     assert tasks[0].title == "Research internship sources"
     assert tasks[0].required_capability == "web_search"
     assert tasks[1].title == "Collect internship opportunities"
     assert tasks[1].required_capability == "content_extraction"
     assert tasks[2].title == "Store opportunities"
     assert tasks[2].required_capability == "memory_storage"
+    assert tasks[3].title == "Apply to backend internship"
+    assert tasks[3].required_capability == "job_apply"
 
     # Verify status changed to active
     await db_session.refresh(goal)
@@ -53,5 +55,5 @@ async def test_goal_decomposition_internship_strategy(db_session: AsyncSession):
     # Verify tasks persisted in DB
     tasks_query = await db_session.execute(select(Task).filter(Task.goal_id == goal.id))
     db_tasks = list(tasks_query.scalars().all())
-    assert len(db_tasks) == 3
+    assert len(db_tasks) == 4
     await event_bus.close()

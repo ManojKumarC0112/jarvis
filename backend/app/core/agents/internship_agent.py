@@ -34,7 +34,8 @@ class InternshipAgent(BaseAgent):
         payload = {
             "company": "Google",
             "role": "Software Engineering Intern",
-            "url": "https://careers.google.com/jobs/results/12345"
+            "url": "https://careers.google.com/jobs/results/12345",
+            "task_id": str(task.id)
         }
 
         # Check if approval already exists and is approved (Checkpoint-Resume Flow)
@@ -44,9 +45,13 @@ class InternshipAgent(BaseAgent):
             .filter(Approval.action_name == action_name)
             .filter(Approval.requested_by_agent == "internship_agent")
             .order_by(Approval.requested_at.desc())
-            .limit(1)
         )
-        existing_approval = approval_query.scalar_one_or_none()
+        existing_approvals = approval_query.scalars().all()
+        existing_approval = None
+        for apprv in existing_approvals:
+            if apprv.payload.get("task_id") == str(task.id):
+                existing_approval = apprv
+                break
 
         if not existing_approval or existing_approval.status != "approved":
             # Intercept: evaluate policy and raise ApprovalRequiredException if pending

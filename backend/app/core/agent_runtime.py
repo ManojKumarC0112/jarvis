@@ -66,100 +66,103 @@ class AgentRuntime:
 
         task_query = await self.db.execute(select(Task).filter(Task.id == task_id))
         task = task_query.scalar_one_or_none()
-        
-        # Set status to running
-        agent_run.status = "running"
-        agent_run.started_at = datetime.utcnow()
-        task.status = TaskStatus.RUNNING.value
-        await self.db.flush()
+        if not task:
+            raise ValueError(f"Task with id {task_id} not found")
 
-        # Emit started event
-        start_event = AgentStartedEvent(task_id=task_id, agent_name=agent_run.agent_name)
-        await self.event_bus.publish("jarvis.agent.started", start_event)
-
-        try:
-            # Resolve mock agent and execute
-            cap_name = agent_run.input_payload.get("required_capability", "task_execution")
-            agent = AgentFactory.get_agent(cap_name, db=self.db, event_bus=self.event_bus)
-            result_payload = await agent.execute(str(task_id))
-
-            # Success path: Store Result
-            result = TaskResult(
-                task_id=task_id,
-                agent_run_id=agent_run_id,
-                result_payload=result_payload
-            )
-            self.db.add(result)
-
-            # Update statuses
-            agent_run.status = "completed"
-            agent_run.output_payload = result_payload
-            agent_run.ended_at = datetime.utcnow()
-            task.status = TaskStatus.COMPLETED.value
+        while True:
+            # Set status to running
+            agent_run.status = "running"
+            agent_run.started_at = datetime.utcnow()
+            task.status = TaskStatus.RUNNING.value
             await self.db.flush()
 
-            # Emit completed event
-            comp_event = AgentCompletedEvent(
-                task_id=task_id,
-                agent_name=agent_run.agent_name,
-                result=result_payload
-            )
-            await self.event_bus.publish("jarvis.agent.completed", comp_event)
-            await self.db.commit()
+            # Emit started event
+            start_event = AgentStartedEvent(task_id=task_id, agent_name=agent_run.agent_name)
+            await self.event_bus.publish("jarvis.agent.started", start_event)
 
-            return result
+            try:
+                # Resolve mock agent and execute
+                cap_name = agent_run.input_payload.get("required_capability", "task_execution")
+                agent = AgentFactory.get_agent(cap_name, db=self.db, event_bus=self.event_bus)
+                result_payload = await agent.execute(str(task_id))
 
-        except ApprovalRequiredException as e:
-            # Catch human approval requirement and update run status without rolling back the db approval transaction
-            agent_run.status = "pending_approval"
-            agent_run.output_payload = {"approval_id": str(e.approval_id)}
-            await self.db.commit()
-            raise e
+                # Success path: Store Result
+                result = TaskResult(
+                    task_id=task_id,
+                    agent_run_id=agent_run_id,
+                    result_payload=result_payload
+                )
+                self.db.add(result)
 
-        except Exception as e:
-            # Trigger retry policy on failure
-            await self.db.rollback()
-            return await self.retry(task_id, agent_run_id, e)
+                # Update statuses
+                agent_run.status = "completed"
+                agent_run.output_payload = result_payload
+                agent_run.ended_at = datetime.utcnow()
+                task.status = TaskStatus.COMPLETED.value
+                await self.db.flush()
 
+                # Emit completed event
+                comp_event = AgentCompletedEvent(
+                    task_id=task_id,
+                    agent_name=agent_run.agent_name,
+                    result=result_payload
+                )
+                await self.event_bus.publish("jarvis.agent.completed", comp_event)
+                await self.db.commit()
 
-    async def retry(self, task_id: uuid.UUID, agent_run_id: uuid.UUID, error: Exception) -> Any:
-        # Load run
-        run_query = await self.db.execute(select(AgentRun).filter(AgentRun.id == agent_run_id))
-        agent_run = run_query.scalar_one_or_none()
-        
-        task_query = await self.db.execute(select(Task).filter(Task.id == task_id))
-        task = task_query.scalar_one_or_none()
+                return result
 
-        if agent_run.retry_count < 3:
-            agent_run.retry_count += 1
-            agent_run.status = "retrying"
-            await self.db.flush()
+            except ApprovalRequiredException as e:
+                # Catch human approval requirement and update run status without rolling back
+                agent_run.status = "pending_approval"
+                agent_run.output_payload = {"approval_id": str(e.approval_id)}
+                await self.db.commit()
+                raise e
 
-            # Emit retrying event
-            retry_event = AgentRetryingEvent(
-                task_id=task_id,
-                agent_name=agent_run.agent_name,
-                retry_count=agent_run.retry_count
-            )
-            await self.event_bus.publish("jarvis.agent.retrying", retry_event)
-            await self.db.commit()
-            
-            # Re-execute in test context (emulating Celery backoff retry)
-            return await self.execute(task_id, agent_run_id)
-        else:
-            # Permanent failure path
-            agent_run.status = "failed_permanently"
-            agent_run.ended_at = datetime.utcnow()
-            agent_run.output_payload = {"error": str(error)}
-            task.status = TaskStatus.FAILED.value
-            await self.db.flush()
+            except Exception as e:
+                # Trigger rollback and retry policy on failure
+                await self.db.rollback()
 
-            # Emit failed event
-            failed_event = AgentFailedEvent(
-                agent_instance_id=agent_run_id,
-                task_id=task_id,
-                error_message=str(error)
-            )
-            await self.event_bus.publish("jarvis.agent.failed", failed_event)
-            await self.db.commit()
-            raise error
+                # Reload run and task to refresh state after rollback
+                run_query = await self.db.execute(select(AgentRun).filter(AgentRun.id == agent_run_id))
+                agent_run = run_query.scalar_one_or_none()
+                if not agent_run:
+                    raise ValueError(f"AgentRun with id {agent_run_id} was lost during rollback")
+
+                task_query = await self.db.execute(select(Task).filter(Task.id == task_id))
+                task = task_query.scalar_one_or_none()
+                if not task:
+                    raise ValueError(f"Task with id {task_id} was lost during rollback")
+
+                if agent_run.retry_count < 3:
+                    agent_run.retry_count += 1
+                    agent_run.status = "retrying"
+                    await self.db.flush()
+
+                    # Emit retrying event
+                    retry_event = AgentRetryingEvent(
+                        task_id=task_id,
+                        agent_name=agent_run.agent_name,
+                        retry_count=agent_run.retry_count
+                    )
+                    await self.event_bus.publish("jarvis.agent.retrying", retry_event)
+                    await self.db.commit()
+                    # Continue the while loop to retry execution
+                else:
+                    # Permanent failure path
+                    agent_run.status = "failed_permanently"
+                    agent_run.ended_at = datetime.utcnow()
+                    agent_run.output_payload = {"error": str(e)}
+                    task.status = TaskStatus.FAILED.value
+                    await self.db.flush()
+
+                    # Emit failed event
+                    failed_event = AgentFailedEvent(
+                        agent_instance_id=agent_run_id,
+                        task_id=task_id,
+                        error_message=str(e)
+                    )
+                    await self.event_bus.publish("jarvis.agent.failed", failed_event)
+                    await self.db.commit()
+                    raise e
+
