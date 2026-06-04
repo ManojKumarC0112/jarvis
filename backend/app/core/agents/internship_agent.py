@@ -1,6 +1,7 @@
 import os
 import uuid
 import datetime
+from datetime import timezone
 from typing import Dict, Any
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,32 +39,39 @@ class InternshipAgent(BaseAgent):
             "task_id": str(task.id)
         }
 
-        # Check if approval already exists and is approved (Checkpoint-Resume Flow)
-        # TODO: Refactor into a generalized checkpoint-resume middleware or state machine interface in future versions
+        # Fix #3 / #18: Query approval using the dedicated task_id FK column — avoids JSON scanning.
+        # TODO (v2): generalise into a checkpoint-resume state machine middleware.
         approval_query = await self.db.execute(
             select(Approval)
             .filter(Approval.action_name == action_name)
-            .filter(Approval.requested_by_agent == "internship_agent")
+            .filter(Approval.task_id == task.id)
             .order_by(Approval.requested_at.desc())
         )
-        existing_approvals = approval_query.scalars().all()
-        existing_approval = None
-        for apprv in existing_approvals:
-            if apprv.payload.get("task_id") == str(task.id):
-                existing_approval = apprv
-                break
+        existing_approval = approval_query.scalars().first()
 
         if not existing_approval or existing_approval.status != "approved":
-            # Intercept: evaluate policy and raise ApprovalRequiredException if pending
+            # Intercept: evaluate policy and raise ApprovalRequiredException if pending.
+            # Pass task_id and checkpoint_context so resume doesn't re-run the whole task.
             interceptor = ApprovalInterceptor(self.db, self.event_bus)
-            await interceptor.intercept(action_name, payload, requested_by="internship_agent")
+            await interceptor.intercept(
+                action_name,
+                payload,
+                requested_by="internship_agent",
+                task_id=task.id,
+                checkpoint_context=payload  # exact context needed to resume this action
+            )
+
+        # Fix #3: Load checkpoint_context from the approval record for resume.
+        # This lets us skip re-doing expensive upstream work if the action was already approved.
+        resume_payload = existing_approval.checkpoint_context if existing_approval else payload
 
         # Resume / Approved path starts here
         # Log application approved timeline event
         approved_timeline = GoalEvent(
             goal_id=task.goal_id,
             event_type="application.approved",
-            description=f"Action '{action_name}' approved by user."
+            description=f"Action '{action_name}' approved by user.",
+            metadata_json={}
         )
         self.db.add(approved_timeline)
         await self.db.flush()
@@ -87,7 +95,7 @@ class InternshipAgent(BaseAgent):
                     "company": payload["company"],
                     "role": payload["role"],
                     "url": payload["url"],
-                    "timestamp": datetime.datetime.utcnow().isoformat()
+                    "timestamp": datetime.now(timezone.utc).isoformat()
                 }
             )
             self.db.add(artifact)

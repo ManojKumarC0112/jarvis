@@ -1,3 +1,4 @@
+from datetime import timezone
 import uuid
 from datetime import datetime
 from sqlalchemy import String, DateTime, ForeignKey, JSON
@@ -12,7 +13,7 @@ class GoalEvent(Base):
     event_type: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str] = mapped_column(String, nullable=False)
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
-    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     # Relationships
     goal = relationship("Goal", back_populates="events")

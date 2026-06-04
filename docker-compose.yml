@@ -15,6 +15,12 @@ services:
       - postgres_data:/var/lib/postgresql/data
     networks:
       - jarvis_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d jarvis"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   redis:
     image: redis:7-alpine
@@ -24,6 +30,12 @@ services:
       - "6379:6379"
     networks:
       - jarvis_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
 
   api:
     build:
@@ -37,8 +49,10 @@ services:
       - DATABASE_URL=postgresql://postgres:password123@postgres:5432/jarvis
       - REDIS_URL=redis://redis:6379/0
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - jarvis_network
 
@@ -53,8 +67,10 @@ services:
       - DATABASE_URL=postgresql://postgres:password123@postgres:5432/jarvis
       - REDIS_URL=redis://redis:6379/0
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - jarvis_network
 

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.task import Task, TaskStatus
@@ -12,15 +12,41 @@ from app.core.capability_registry import CapabilityRegistry
 from app.core.agent_factory import AgentFactory
 from app.core.events.task_events import TaskStartedEvent, TaskExecutedEvent, TaskCompletedEvent, TaskFailedEvent
 from app.core.approval_interceptor import ApprovalRequiredException
+from app.core.memory_engine import MemoryEngine
 
 
 class ExecutionEngine:
+    """
+    HTTP API-facing task execution engine.
+
+    Architectural boundary (Fix #17):
+    - ExecutionEngine is the entry point called from FastAPI route handlers.
+      It handles: task loading, goal-level timeline events, memory logging, and
+      publishing task-level events (jarvis.task.*).
+    - AgentRuntime is the entry point called from Celery workers.
+      It handles: retry loops, agent dispatch, and agent-level timeline events
+      (jarvis.agent.*).
+
+    Duplication between the two is intentional in v1 — they serve different
+    execution contexts (sync API vs. async worker). In v2, both will delegate
+    to a unified TaskExecutor that contains the shared logic.
+
+    TODO (v2): Extract shared logic into a TaskExecutor base class and make
+    ExecutionEngine and AgentRuntime thin wrappers around it.
+    """
+
     def __init__(self, db: AsyncSession, event_bus: EventBus):
         self.db = db
         self.event_bus = event_bus
         self.registry = CapabilityRegistry(db)
+        self.memory_engine = MemoryEngine(db, event_bus)
+
 
     async def execute_task(self, task_id: uuid.UUID) -> TaskResult:
+        # Import AgentRuntime
+        from app.core.agent_runtime import AgentRuntime
+        runtime = AgentRuntime(self.db, self.event_bus)
+
         # 1. Load Task
         task_query = await self.db.execute(select(Task).filter(Task.id == task_id))
         task = task_query.scalar_one_or_none()
@@ -29,156 +55,90 @@ class ExecutionEngine:
 
         # Skip if already completed
         if task.status == TaskStatus.COMPLETED.value:
-            # Return existing result
             res_query = await self.db.execute(select(TaskResult).filter(TaskResult.task_id == task.id))
             return res_query.scalar_one()
 
-        # Update task status
-        task.status = TaskStatus.RUNNING.value
-        await self.db.flush()
+        # 2. Dispatch
+        # Dispatch handles creating the AgentRun and emitting jarvis.agent.dispatched
+        agent_run = await runtime.dispatch(task.id)
 
-        # Generate trace and correlation IDs
-        trace_id = f"trace-{uuid.uuid4().hex[:12]}"
-        correlation_id = f"goal-{task.goal_id.hex[:12]}"
-
-        # 2. Resolve Capability & Agent Definition
-        cap_name = task.required_capability or "task_execution"
-        resolution = await self.registry.resolve(cap_name)
-
-        # 3. Create Agent Run row
-        agent_run = AgentRun(
-            task_id=task.id,
-            agent_name=resolution.agent_name,
-            status="running",
-            input_payload={"required_capability": cap_name},
-            output_payload={},
-            retry_count=0,
-            trace_id=trace_id,
-            correlation_id=correlation_id
-        )
-        self.db.add(agent_run)
-        await self.db.flush()
-
-        # 4. Emit task started event
+        # Emit task started event
         started_event = TaskStartedEvent(
             task_id=task.id,
-            agent_name=resolution.agent_name
+            agent_name=agent_run.agent_name
         )
         await self.event_bus.publish("jarvis.task.started", started_event)
 
-        # Log timeline event
         start_timeline = GoalEvent(
             goal_id=task.goal_id,
             event_type="task.started",
-            description=f"Task '{task.title}' execution started by {resolution.agent_name}."
+            description=f"Task '{task.title}' execution started by {agent_run.agent_name}."
         )
         self.db.add(start_timeline)
         await self.db.flush()
 
         try:
-            # 5. Instantiate and Execute Agent
-            agent = AgentFactory.get_agent(cap_name, db=self.db, event_bus=self.event_bus)
-            result_payload = await agent.execute(str(task.id))
+            # 3. Execute via AgentRuntime
+            task_result = await runtime.execute(task.id, agent_run.id)
 
-            # 6. Store Result
-            task_result = TaskResult(
-                task_id=task.id,
-                agent_run_id=agent_run.id,
-                result_payload=result_payload
-            )
-            self.db.add(task_result)
-
-            # Update Agent Run status
-            agent_run.status = "completed"
-            agent_run.output_payload = result_payload
-            agent_run.ended_at = datetime.utcnow()
-
-            # Update Task status
-            task.status = TaskStatus.COMPLETED.value
-
+            # Execution was successful
             # Log episodic memory
-            from app.core.memory_engine import MemoryEngine
-            mem_engine = MemoryEngine(self.db, self.event_bus)
-            await mem_engine.store_episode(
+            await self.memory_engine.store_episode(
                 event_type="task.completed",
                 content=f"Task '{task.title}' completed successfully.",
                 importance_score=3,
                 goal_id=task.goal_id,
                 task_id=task.id,
-                tags=["task", "success", cap_name]
+                tags=["task", "success", agent_run.agent_name]
             )
+
+            # Publish execution and completion events
+            executed_event = TaskExecutedEvent(
+                task_id=task.id,
+                agent_name=agent_run.agent_name,
+                result=task_result.result_payload
+            )
+            await self.event_bus.publish("jarvis.task.executed", executed_event)
 
             # Log completion timeline event
             complete_timeline = GoalEvent(
                 goal_id=task.goal_id,
                 event_type="task.completed",
                 description=f"Task '{task.title}' completed successfully.",
-                metadata_json=result_payload
+                metadata_json=task_result.result_payload
             )
             self.db.add(complete_timeline)
-            await self.db.flush()
-
-            # Commit transactions
             await self.db.commit()
 
-            # 7. Publish execution and completion events
-            executed_event = TaskExecutedEvent(
-                task_id=task.id,
-                agent_name=resolution.agent_name,
-                result=result_payload
-            )
-            await self.event_bus.publish("jarvis.task.executed", executed_event)
-
-            current_time = datetime.utcnow()
             completed_event = TaskCompletedEvent(
                 task_id=task.id,
                 goal_id=task.goal_id,
-                result=result_payload,
-                timestamp=current_time
+                result=task_result.result_payload
             )
             await self.event_bus.publish("jarvis.task.completed", completed_event)
 
             return task_result
 
         except ApprovalRequiredException as e:
-            # Handle human approval pause gracefully without marking task as failed
-            agent_run.status = "pending_approval"
-            agent_run.output_payload = {"approval_id": str(e.approval_id)}
-            # Keep task status as RUNNING or update it, we can keep it as is
-            await self.db.commit()
+            # Re-raise so the API can catch it (AgentRuntime already handles status changes)
             raise e
 
         except Exception as e:
-            # Record failure
-            agent_run.status = "failed"
-            agent_run.output_payload = {"error": str(e)}
-            agent_run.ended_at = datetime.utcnow()
-            task.status = TaskStatus.FAILED.value
-
+            # AgentRuntime already handles setting task.status to failed and agent_run.status
             # Log failed memory
-            from app.core.memory_engine import MemoryEngine
-            mem_engine = MemoryEngine(self.db, self.event_bus)
-            await mem_engine.store_episode(
+            await self.memory_engine.store_episode(
                 event_type="task.failed",
                 content=f"Task '{task.title}' failed: {e}",
                 importance_score=7,
                 goal_id=task.goal_id,
                 task_id=task.id,
-                tags=["task", "failure", cap_name]
+                tags=["task", "failure", agent_run.agent_name]
             )
-
-            fail_timeline = GoalEvent(
-                goal_id=task.goal_id,
-                event_type="task.failed",
-                description=f"Task '{task.title}' failed: {e}"
-            )
-            self.db.add(fail_timeline)
-            await self.db.commit()
 
             # Publish failed event
             failed_event = TaskFailedEvent(
                 task_id=task.id,
-                agent_name=resolution.agent_name,
+                agent_name=agent_run.agent_name,
                 error_message=str(e)
             )
             await self.event_bus.publish("jarvis.task.failed", failed_event)

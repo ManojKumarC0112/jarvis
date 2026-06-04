@@ -51,17 +51,21 @@ async def seed_agents():
             for cap_name in agent_data["capabilities"]:
                 cap_query = await session.execute(select(Capability).filter(Capability.name == cap_name))
                 cap = cap_query.scalar_one_or_none()
-                if cap:
-                    link_query = await session.execute(
-                        select(AgentCapability)
-                        .filter(AgentCapability.agent_id == agent.id)
-                        .filter(AgentCapability.capability_id == cap.id)
+                if not cap:
+                    raise RuntimeError(
+                        f"Capability '{cap_name}' not found for agent '{agent_data['name']}'. "
+                        f"Run seed_capabilities.py before seed_agents.py."
                     )
-                    existing_link = link_query.scalar_one_or_none()
-                    if not existing_link:
-                        link = AgentCapability(agent_id=agent.id, capability_id=cap.id)
-                        session.add(link)
-                        print(f"Mapped capability {cap_name} to agent {agent_data['name']}")
+                link_query = await session.execute(
+                    select(AgentCapability)
+                    .filter(AgentCapability.agent_id == agent.id)
+                    .filter(AgentCapability.capability_id == cap.id)
+                )
+                existing_link = link_query.scalar_one_or_none()
+                if not existing_link:
+                    link = AgentCapability(agent_id=agent.id, capability_id=cap.id)
+                    session.add(link)
+                    print(f"Mapped capability {cap_name} to agent {agent_data['name']}")
         await session.commit()
     await engine.dispose()
 

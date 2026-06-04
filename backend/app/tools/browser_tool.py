@@ -1,5 +1,6 @@
 import os
 import uuid
+import asyncio
 import logging
 from typing import Dict, Any
 from app.core.event_bus import EventBus
@@ -34,32 +35,36 @@ class BrowserTool:
         self.playwright = None
         self.browser_context = None
         self.page = None
+        # Lock prevents concurrent coroutines from both passing the `if self.page:` check
+        # before either assigns it, which would launch two browser instances.
+        self._init_lock = asyncio.Lock()
 
     async def _init_browser(self):
-        if self.page:
-            return
-            
-        # Emit started event
-        start_event = BrowserStartedEvent(profile_name=self.profile_name)
-        await self.event_bus.publish("jarvis.browser.started", start_event)
+        async with self._init_lock:
+            if self.page:
+                return
 
-        if not PLAYWRIGHT_AVAILABLE:
-            logger.info("Initializing Mock Browser session context.")
-            self.page = "mock_page"
-            return
+            # Emit started event
+            start_event = BrowserStartedEvent(profile_name=self.profile_name)
+            await self.event_bus.publish("jarvis.browser.started", start_event)
 
-        try:
-            self.playwright = await async_playwright().start()
-            self.browser_context = await self.playwright.chromium.launch_persistent_context(
-                user_data_dir=self.profile_dir,
-                headless=True,
-                viewport={"width": 1280, "height": 720}
-            )
-            self.page = await self.browser_context.new_page()
-            logger.info(f"Initialized Playwright browser persistent session: {self.profile_name}")
-        except Exception as e:
-            logger.warning(f"Failed to start Playwright browser. Falling back to mock session: {e}")
-            self.page = "mock_page"
+            if not PLAYWRIGHT_AVAILABLE:
+                logger.info("Initializing Mock Browser session context.")
+                self.page = "mock_page"
+                return
+
+            try:
+                self.playwright = await async_playwright().start()
+                self.browser_context = await self.playwright.chromium.launch_persistent_context(
+                    user_data_dir=self.profile_dir,
+                    headless=True,
+                    viewport={"width": 1280, "height": 720}
+                )
+                self.page = await self.browser_context.new_page()
+                logger.info(f"Initialized Playwright browser persistent session: {self.profile_name}")
+            except Exception as e:
+                logger.warning(f"Failed to start Playwright browser. Falling back to mock session: {e}")
+                self.page = "mock_page"
 
     async def navigate(self, url: str) -> Dict[str, Any]:
         await self._init_browser()

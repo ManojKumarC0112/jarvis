@@ -16,20 +16,29 @@ class ApprovalInterceptor:
         self.event_bus = event_bus
         self.policy_engine = PolicyEngine(db, event_bus)
 
-    async def intercept(self, action_name: str, payload: dict, requested_by: str) -> bool:
+    async def intercept(
+        self,
+        action_name: str,
+        payload: dict,
+        requested_by: str,
+        task_id=None,
+        checkpoint_context: dict = None
+    ) -> bool:
         """Intercepts an action request, checks policies, and raises an exception if approval is needed."""
         requires_app = await self.policy_engine.evaluate(action_name, payload, requested_by)
-        
+
         if requires_app:
             risk = await self.policy_engine.get_risk_level(action_name)
-            # Create a pending approval request
+            # Create a pending approval request with checkpoint context for resume
             approval = await self.policy_engine.create_approval(
                 action_name=action_name,
                 payload=payload,
                 requested_by=requested_by,
-                risk_level=risk
+                risk_level=risk,
+                task_id=task_id,
+                checkpoint_context=checkpoint_context
             )
             # Raise exception to halt execution
             raise ApprovalRequiredException(approval.id, action_name, risk)
-            
+
         return True

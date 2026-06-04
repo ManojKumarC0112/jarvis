@@ -1,6 +1,6 @@
 import uuid
 from typing import Any
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.task import Task, TaskStatus
@@ -70,15 +70,26 @@ class AgentRuntime:
             raise ValueError(f"Task with id {task_id} not found")
 
         while True:
-            # Set status to running
+            # Set status to running; only stamp started_at on the very first run (not retries)
             agent_run.status = "running"
-            agent_run.started_at = datetime.utcnow()
+            if agent_run.started_at is None:
+                agent_run.started_at = datetime.now(timezone.utc)
             task.status = TaskStatus.RUNNING.value
             await self.db.flush()
 
             # Emit started event
             start_event = AgentStartedEvent(task_id=task_id, agent_name=agent_run.agent_name)
             await self.event_bus.publish("jarvis.agent.started", start_event)
+
+            # Log to goal timeline
+            start_timeline = GoalEvent(
+                goal_id=task.goal_id,
+                event_type="agent.started",
+                description=f"Agent '{agent_run.agent_name}' started executing task '{task.title}'.",
+                metadata_json={"retry_count": agent_run.retry_count}
+            )
+            self.db.add(start_timeline)
+            await self.db.flush()
 
             try:
                 # Resolve mock agent and execute
@@ -97,7 +108,7 @@ class AgentRuntime:
                 # Update statuses
                 agent_run.status = "completed"
                 agent_run.output_payload = result_payload
-                agent_run.ended_at = datetime.utcnow()
+                agent_run.ended_at = datetime.now(timezone.utc)
                 task.status = TaskStatus.COMPLETED.value
                 await self.db.flush()
 
@@ -108,6 +119,15 @@ class AgentRuntime:
                     result=result_payload
                 )
                 await self.event_bus.publish("jarvis.agent.completed", comp_event)
+
+                # Log to goal timeline
+                comp_timeline = GoalEvent(
+                    goal_id=task.goal_id,
+                    event_type="agent.completed",
+                    description=f"Agent '{agent_run.agent_name}' completed task '{task.title}' successfully.",
+                    metadata_json=result_payload
+                )
+                self.db.add(comp_timeline)
                 await self.db.commit()
 
                 return result
@@ -146,12 +166,21 @@ class AgentRuntime:
                         retry_count=agent_run.retry_count
                     )
                     await self.event_bus.publish("jarvis.agent.retrying", retry_event)
+
+                    # Log retry to goal timeline
+                    retry_timeline = GoalEvent(
+                        goal_id=task.goal_id,
+                        event_type="agent.retrying",
+                        description=f"Agent '{agent_run.agent_name}' retrying task '{task.title}' (attempt {agent_run.retry_count}/3).",
+                        metadata_json={"retry_count": agent_run.retry_count, "error": str(e)}
+                    )
+                    self.db.add(retry_timeline)
                     await self.db.commit()
-                    # Continue the while loop to retry execution
+                    continue  # Continue the while loop to retry execution
                 else:
                     # Permanent failure path
                     agent_run.status = "failed_permanently"
-                    agent_run.ended_at = datetime.utcnow()
+                    agent_run.ended_at = datetime.now(timezone.utc)
                     agent_run.output_payload = {"error": str(e)}
                     task.status = TaskStatus.FAILED.value
                     await self.db.flush()
@@ -163,6 +192,15 @@ class AgentRuntime:
                         error_message=str(e)
                     )
                     await self.event_bus.publish("jarvis.agent.failed", failed_event)
+
+                    # Log permanent failure to goal timeline
+                    fail_timeline = GoalEvent(
+                        goal_id=task.goal_id,
+                        event_type="agent.failed_permanently",
+                        description=f"Agent '{agent_run.agent_name}' permanently failed on task '{task.title}' after 3 retries.",
+                        metadata_json={"error": str(e)}
+                    )
+                    self.db.add(fail_timeline)
                     await self.db.commit()
                     raise e
 

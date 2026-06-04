@@ -1,3 +1,4 @@
+from datetime import timezone
 import uuid
 from datetime import datetime
 from enum import Enum
@@ -30,9 +31,10 @@ class Task(Base):
     status: Mapped[str] = mapped_column(String(50), default=TaskStatus.QUEUED.value)
     priority: Mapped[str] = mapped_column(String(50), default=TaskPriority.MEDIUM.value)
     required_capability: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     # Relationships
     goal = relationship("Goal", back_populates="tasks")
     events = relationship("TaskEvent", back_populates="task", cascade="all, delete-orphan")
+    result = relationship("TaskResult", back_populates="task", uselist=False, cascade="all, delete-orphan")

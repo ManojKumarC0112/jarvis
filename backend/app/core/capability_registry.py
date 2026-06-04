@@ -50,12 +50,16 @@ class CapabilityRegistry:
             capabilities=capabilities
         )
 
-    async def resolve_many(self, capabilities: List[str]) -> List[AgentResolution]:
+    async def resolve_many(self, capabilities: list[str]) -> list[AgentResolution]:
         resolutions = []
+        seen_agent_ids: set = set()
         for cap in capabilities:
             try:
                 res = await self.resolve(cap)
-                if res not in resolutions:
+                # Deduplicate by agent_id — Pydantic models compare by value but
+                # a set of UUIDs is more explicit and avoids any equality surprises.
+                if res.agent_id not in seen_agent_ids:
+                    seen_agent_ids.add(res.agent_id)
                     resolutions.append(res)
             except CapabilityNotFoundException:
                 continue

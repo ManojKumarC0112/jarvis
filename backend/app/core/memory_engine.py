@@ -44,7 +44,8 @@ class MemoryEngine:
             for tag_name in tags:
                 await self.tag_memory(tag_name, episodic_id=episode.id)
 
-        await self.db.commit()
+        # NOTE: Do NOT commit here. MemoryEngine is a domain service.
+        # The caller (ExecutionEngine, InternshipAgent, etc.) owns the transaction boundary.
 
         # 2. Generate Embedding & Index in Qdrant (Search Index)
         try:
@@ -89,7 +90,8 @@ class MemoryEngine:
             for tag_name in tags:
                 await self.tag_memory(tag_name, semantic_id=fact.id)
 
-        await self.db.commit()
+        # NOTE: Do NOT commit here. MemoryEngine is a domain service.
+        # The caller (ExecutionEngine, InternshipAgent, etc.) owns the transaction boundary.
 
         # 2. Generate Embedding & Index in Qdrant (Search Index)
         try:

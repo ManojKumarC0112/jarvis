@@ -1,3 +1,4 @@
+from datetime import timezone
 import uuid
 from datetime import datetime
 from sqlalchemy import String, DateTime, ForeignKey, Integer, Float, Text
@@ -13,7 +14,7 @@ class EpisodicMemory(Base):
     event_type: Mapped[str] = mapped_column(String(100), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     importance_score: Mapped[int] = mapped_column(Integer, default=3)  # Range 1-10
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     # Relationships
     tags = relationship("MemoryTag", back_populates="episodic", cascade="all, delete-orphan")
@@ -26,7 +27,7 @@ class SemanticMemory(Base):
     category: Mapped[str] = mapped_column(String(100), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     confidence: Mapped[float] = mapped_column(Float, default=1.0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     # Relationships
     tags = relationship("MemoryTag", back_populates="semantic", cascade="all, delete-orphan")

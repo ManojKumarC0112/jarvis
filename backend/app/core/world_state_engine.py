@@ -1,6 +1,6 @@
 import uuid
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import func
@@ -85,8 +85,8 @@ class WorldStateEngine:
 
         # Calculate health score: subtract 25 points per failed task
         state.health_score = max(0, 100 - (tasks_failed * 25))
-        state.last_activity_at = datetime.utcnow()
-        state.updated_at = datetime.utcnow()
+        state.last_activity_at = datetime.now(timezone.utc)
+        state.updated_at = datetime.now(timezone.utc)
 
         await self.db.flush()
 
@@ -129,7 +129,7 @@ class WorldStateEngine:
             "tasks_completed": state.tasks_completed,
             "tasks_failed": state.tasks_failed,
             "health_score": state.health_score,
-            "timestamp": datetime.utcnow().isoformat()
+            "timestamp": datetime.now(timezone.utc).isoformat()
         }
         snapshot = GoalSnapshot(
             goal_id=state.goal_id,

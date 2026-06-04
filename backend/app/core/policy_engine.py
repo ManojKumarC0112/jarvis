@@ -40,17 +40,28 @@ class PolicyEngine:
         risk = result.scalar_one_or_none()
         return risk or "medium"
 
-    async def create_approval(self, action_name: str, payload: dict, requested_by: str, risk_level: str) -> Approval:
+    async def create_approval(
+        self,
+        action_name: str,
+        payload: dict,
+        requested_by: str,
+        risk_level: str,
+        task_id=None,
+        checkpoint_context: dict = None
+    ) -> Approval:
         approval = Approval(
             action_name=action_name,
             requested_by_agent=requested_by,
             status="pending",
             risk_level=risk_level,
-            payload=payload
+            payload=payload,
+            task_id=task_id,
+            # Fix #3: store the resumable checkpoint context so the agent can
+            # resume at the specific approved action rather than re-running the whole task.
+            checkpoint_context=checkpoint_context or payload,
         )
         self.db.add(approval)
         await self.db.flush()
-        await self.db.commit()
 
         # Emit event
         event = ApprovalRequestedEvent(

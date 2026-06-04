@@ -70,3 +70,9 @@ async def get_goal(id: UUID, db: AsyncSession = Depends(get_db)):
     if not goal:
         raise HTTPException(status_code=404, detail="Goal not found")
     return goal
+
+@router.get("/{id}/timeline")
+async def get_goal_timeline(id: UUID, db: AsyncSession = Depends(get_db)):
+    query = await db.execute(select(GoalEvent).filter(GoalEvent.goal_id == id).order_by(GoalEvent.timestamp))
+    events = query.scalars().all()
+    return events

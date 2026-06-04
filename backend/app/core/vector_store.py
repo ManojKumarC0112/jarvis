@@ -1,4 +1,6 @@
 import os
+import asyncio
+import functools
 import logging
 from uuid import UUID
 from typing import List, Dict, Any
@@ -25,7 +27,12 @@ class VectorStore:
                 logger.warning(f"Could not connect to Qdrant server at {url}. Falling back to in-memory mode: {e}")
                 self.client = QdrantClient(path=":memory:")
 
-    def create_collection_if_not_exists(self, collection_name: str, size: int = 768) -> None:
+    def _run_sync(self, fn, *args, **kwargs):
+        """Run a synchronous Qdrant call in a thread pool executor to avoid blocking the event loop."""
+        loop = asyncio.get_event_loop()
+        return loop.run_in_executor(None, functools.partial(fn, *args, **kwargs))
+
+    def _create_collection_sync(self, collection_name: str, size: int = 768) -> None:
         if not self.client.collection_exists(collection_name):
             self.client.create_collection(
                 collection_name=collection_name,
@@ -33,42 +40,35 @@ class VectorStore:
             )
             logger.info(f"Created collection: {collection_name}")
 
+    async def create_collection_if_not_exists(self, collection_name: str, size: int = 768) -> None:
+        await self._run_sync(self._create_collection_sync, collection_name, size)
+
     async def upsert(self, collection_name: str, memory_id: UUID, vector: List[float], payload: Dict[str, Any]) -> None:
-        self.create_collection_if_not_exists(collection_name)
-        self.client.upsert(
-            collection_name=collection_name,
-            points=[
-                PointStruct(
-                    id=str(memory_id),
-                    vector=vector,
-                    payload=payload
-                )
-            ]
-        )
+        await self.create_collection_if_not_exists(collection_name)
+        point = PointStruct(id=str(memory_id), vector=vector, payload=payload)
+        await self._run_sync(self.client.upsert, collection_name=collection_name, points=[point])
         logger.info(f"Upserted point {memory_id} to Qdrant collection {collection_name}")
 
     async def search(self, collection_name: str, vector: List[float], limit: int = 5) -> List[str]:
-        self.create_collection_if_not_exists(collection_name)
+        await self.create_collection_if_not_exists(collection_name)
         if hasattr(self.client, "search"):
-            results = self.client.search(
+            results = await self._run_sync(
+                self.client.search,
                 collection_name=collection_name,
                 query_vector=vector,
                 limit=limit
             )
             return [str(hit.id) for hit in results]
         else:
-            results = self.client.query_points(
+            results = await self._run_sync(
+                self.client.query_points,
                 collection_name=collection_name,
                 query=vector,
                 limit=limit
             )
             return [str(hit.id) for hit in results.points]
 
-
     async def delete(self, collection_name: str, memory_id: UUID) -> None:
-        self.create_collection_if_not_exists(collection_name)
-        self.client.delete(
-            collection_name=collection_name,
-            points_selector=[str(memory_id)]
-        )
+        await self.create_collection_if_not_exists(collection_name)
+        await self._run_sync(self.client.delete, collection_name=collection_name, points_selector=[str(memory_id)])
         logger.info(f"Deleted point {memory_id} from Qdrant collection {collection_name}")
